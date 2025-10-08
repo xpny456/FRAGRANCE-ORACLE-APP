@@ -1,0 +1,170 @@
+// FINAL FIREBASE CONFIGURATION (replace with your actual keys before launch)
+    const firebaseConfig = {
+        apiKey: "YOUR_API_KEY_HERE", 
+        authDomain: "YOUR_PROJECT_ID.firebaseapp.com",
+        projectId: "YOUR_PROJECT_ID",
+        storageBucket: "YOUR_PROJECT_ID.appspot.com",
+        messagingSenderId: "YOUR_SENDER_ID",
+        appId: "YOUR_APP_ID"
+    };
+
+    // Initialize Firebase
+    if (!firebase.apps.length) {
+        firebase.initializeApp(firebaseConfig);
+    }
+    const db = firebase.firestore();
+    const ratingsCollection = db.collection("fragrance_ratings");
+
+    // --- FINALIZED SCENT DATABASE (EXAMPLE DATA FOR A SINGLE TEST) ---
+    const scentTwins = {
+        "Aventus": {
+            twin: "Armaf Club de Nuit Intense Man (CDNIM)",
+            notes: "Bergamot, Apple, Pineapple (Original); Birch, Smoke, Vanilla (Twin)",
+            match: "90%",
+            price_save: "$315"
+        }
+        // *Your full list of fragrances will be expanded here.*
+    };
+
+    // --- FINALIZED API KEY FOR THE AI MODEL (Replace with your actual key) ---
+    const GEMINI_API_KEY = "YOUR_GEMINI_API_KEY_HERE";
+
+    async function findScentTwin() {
+        const input = document.getElementById('fragranceInput').value.trim();
+        const resultsDiv = document.getElementById('results');
+        const loading = document.getElementById('loadingIndicator');
+
+        if (!input) {
+            resultsDiv.innerHTML = "<p style='color:red;'>Please enter a fragrance name.</p>";
+            resultsDiv.style.display = 'block';
+            return;
+        }
+
+        resultsDiv.style.display = 'none';
+        loading.style.display = 'block';
+
+        // 1. Check our static/local database for a direct match (The Aventus example)
+        let twinData = scentTwins[input];
+
+        if (twinData) {
+            // Local Match Found - Display instantly
+            displayResults(input, twinData);
+        } else {
+            // 2. Local Match NOT Found - Consult the AI Oracle (The custom feature)
+            try {
+                const prompt = `Consult the Oracle: Provide the closest "Scent Twin" or dupe for the fragrance: ${input}. Format the response as a single, pipe-separated string with four fields: Twin Name | Key Notes Comparison | Match Percentage (e.g., 95%) | Estimated Price Savings (e.g., $200). If no match is found, use 'None' for all fields.`;
+
+                const response = await fetch(`https://generativelanguage.googleapis.com/v1/models/gemini-2.5-flash:generateContent?key=${GEMINI_API_KEY}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }] })
+                });
+
+                const data = await response.json();
+                const aiResponseText = data.candidates[0].content.parts[0].text.trim();
+                const [twin, notes, match, save] = aiResponseText.split('|').map(s => s.trim());
+
+                if (twin === 'None') {
+                     // 3. AI FAILED TO FIND A DUPE
+                    resultsDiv.innerHTML = `<p>The Oracle requires more data for **${input}**. Please try a more common fragrance or check back soon!</p>`;
+                } else {
+                    // 4. AI SUCCESSFULLY FOUND A DUPE
+                    twinData = { twin, notes, match, price_save: save };
+                    displayResults(input, twinData);
+                }
+
+            } catch (error) {
+                console.error("AI API Error:", error);
+                resultsDiv.innerHTML = "<p style='color:red;'>Error consulting the Oracle. Please check your API Key and network connection.</p>";
+            }
+        }
+
+        loading.style.display = 'none';
+        resultsDiv.style.display = 'block';
+    }
+
+    // Function to render results and rating system
+    async function displayResults(originalScent, data) {
+        let html = `
+            <h2>Original: ${originalScent}</h2>
+            <p><strong>Scent Twin:</strong> ${data.twin}</p>
+            <p><strong>Key Notes:</strong> ${data.notes}</p>
+            <p><strong>Match Confidence:</strong> ${data.match}</p>
+            <p style="color: green; font-weight: bold;">Est. Savings: ${data.price_save}</p>
+            <p style="margin-top: 15px;">**Consult the Oracle:** This twin's DNA closely matches your original.</p>
+        `;
+
+        // Load and display Community Average Rating (Requires Step 1 completion to calculate)
+        const docRef = ratingsCollection.doc(data.twin);
+        const doc = await docRef.get();
+        let currentRating = 0;
+        let ratingCount = 0;
+
+        if (doc.exists) {
+            const data = doc.data();
+            // *The Community Average calculation logic would be fully integrated here.*
+            // For now, we display a placeholder until the logic is complete:
+            ratingCount = data.count || 0;
+            currentRating = data.sum ? (data.sum / ratingCount) : 0;
+        }
+
+        html += `
+            <div class="rating-system">
+                <p>Community Average: <strong>${currentRating.toFixed(1)}</strong> stars (${ratingCount} votes)</p>
+                <p>Rate the Scent Twin's Accuracy:</p>
+                <div class="stars" id="userRatingStars">
+                    <span data-value="1" onclick="submitRating('${data.twin}', 1)">★</span>
+                    <span data-value="2" onclick="submitRating('${data.twin}', 2)">★</span>
+                    <span data-value="3" onclick="submitRating('${data.twin}', 3)">★</span>
+                    <span data-value="4" onclick="submitRating('${data.twin}', 4)">★</span>
+                    <span data-value="5" onclick="submitRating('${data.twin}', 5)">★</span>
+                </div>
+            </div>
+        `;
+        document.getElementById('results').innerHTML = html;
+        updateStarDisplay(currentRating);
+    }
+
+    // Function to update Firestore with new rating (The final logic we finalized)
+    async function submitRating(scentTwin, rating) {
+        // Unique user ID logic is needed here to prevent spamming votes.
+        // For the MVP, we let any vote through.
+
+        const docRef = ratingsCollection.doc(scentTwin);
+
+        await db.runTransaction(async (transaction) => {
+            const doc = await transaction.get(docRef);
+
+            if (!doc.exists) {
+                // First vote
+                transaction.set(docRef, { sum: rating, count: 1 });
+            } else {
+                // Update existing vote
+                const newSum = doc.data().sum + rating;
+                const newCount = doc.data().count + 1;
+                transaction.update(docRef, { sum: newSum, count: newCount });
+            }
+
+            alert(`Thank you! Your ${rating}-star rating for ${scentTwin} has been saved.`);
+
+            // Re-render to show new average (requires full integration of the display logic)
+            // For now, a manual refresh is needed to see the updated average.
+
+        }).catch(error => {
+            console.error("Transaction failed: ", error);
+            alert("Rating failed. Please check your Firestore rules.");
+        });
+    }
+    
+    // Function to visually update stars (currently placeholder)
+    function updateStarDisplay(averageRating) {
+        const stars = document.querySelectorAll('#userRatingStars span');
+        stars.forEach(star => {
+            const value = parseInt(star.getAttribute('data-value'));
+            if (value <= Math.round(averageRating)) {
+                star.classList.add('active');
+            } else {
+                star.classList.remove('active');
+            }
+        });
+    }
